@@ -2,7 +2,7 @@
 
 [Open CommerceIQ](https://commerceiq-atharv.onrender.com/) · Hosted on Render Free in Singapore. Opening after inactivity may take a minute.
 
-Explore 30,000 synthetic orders from India. Pick a metric, compare regions and categories, inspect points, find repeat buyers, track returns and identify stock shortages. Search, sort and export results. Date shortcuts end at the newest order. Print shows the current table page.
+Sign in or create a username and password to access your own cloud workspace. Choose Explore demo only if you want to browse 30,000 synthetic orders from India. Import a CSV or a plain-value Excel workbook (.xlsx, first worksheet, 4 MB maximum) using the template headers. The overview identifies losses, returns and stock gaps. A local three-cluster K-means model groups eligible products by standardized log revenue and gross margin (floored at −100%). It does not send sales to an external AI service. Pick a metric, compare regions and categories, inspect points, find repeat buyers, track returns and identify stock shortages. Search, sort and export results. Date shortcuts end at the newest order. Print shows the current table page.
 
 ### Hosted app
 

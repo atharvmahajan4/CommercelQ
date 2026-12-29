@@ -39,15 +39,19 @@ function download(data,name){
 function upload(){
  if(!me?.uid)return auth()
  if(demo)return load(false).then(upload)
- modal('<h2>Import CSV</h2><p>Replace one dataset in your private workspace. Up to 50,000 lines and 4 MB. Download a backup first.</p><select id="kind"><option>Sales</option><option>Inventory</option></select><button id="template">Blank template</button> <button id="backup">Backup current CSV</button><p>Sales use YYYY-MM-DD, Delivered / Pending / Cancelled and returned 0 or 1. Use net INR amounts. Returned, cancelled and pending lines need zero revenue and profit.</p><input type="file" id="file" accept=".csv"><button id="check" class="primary">Check file</button><div id="confirm"></div>')
+ modal('<h2>Import Excel / CSV</h2><p>Replace one dataset in your private workspace. Up to 50,000 lines and 4 MB. Use the template headers. Excel reads the first sheet only, with plain values. Download a backup first.</p><select id="kind"><option>Sales</option><option>Inventory</option></select><button id="template">Blank template</button> <button id="backup">Backup current CSV</button><p>Sales use YYYY-MM-DD, Delivered / Pending / Cancelled and returned 0 or 1. Use net INR amounts. Returned, cancelled and pending lines need zero revenue and profit.</p><input type="file" id="file" accept=".csv,.xlsx"><button id="check" class="primary">Check file</button><div id="confirm"></div>')
  const k=()=>$('kind').selectedIndex
  act('template',()=>download([fields[k()].split(',')],'template'))
  act('backup',()=>download([fields[k()].split(','),...(k()?inventory:rows)],'backup'))
  $('kind').onchange=$('file').onchange=()=>$('confirm').replaceChildren()
  act('check',async()=>{
   const file=$('file').files[0],kind=$('kind').value.toLowerCase()
-  if(!file||file.size>4000000)throw Error('Choose a CSV under 4 MB')
-  const data={csv:await file.text(),kind,revision},result=await api('import',data)
+  if(!file||file.size>4000000)throw Error('Choose a CSV or XLSX under 4 MB')
+  const data={kind,revision}
+  if(file.name.toLowerCase().endsWith('.xlsx')){
+    data.excel=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Cannot read workbook'));reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(file)})
+  }else data.csv=await file.text()
+  const result=await api('import',data)
   if(file!==$('file').files[0]||kind!==$('kind').value.toLowerCase())return
   $('error').textContent=''
   $('confirm').innerHTML=`<p>${result.count} valid rows</p><button id="save">Replace ${kind} and save</button>`
@@ -56,7 +60,7 @@ function upload(){
 }
 const options=a=>a.map(v=>'<option>'+safe(v)+'</option>').join('')
 async function load(isSample){
- const n=++serial
+ document.body.classList.remove('welcome');const n=++serial
  const data=await api(isSample?'sample':'data')
  if(n!==serial)return
  demo=isSample;revision=data.revision;[rows,inventory]=demo?data:data.records
@@ -150,7 +154,7 @@ function render(){
   c.innerHTML=cards([['Products',count(inventory,0),'Distinct names'],['Units',fmt(sum(inventory,2)),'Across warehouses'],['Below reorder',low.length,'Stock lines'],['Stockouts',inventory.filter(r=>!r[2]).length,'Zero units']])+'<section><h2>Stock by warehouse</h2>'+ (bars(groups(inventory,r=>r[1]).map(([k,g])=>[k,sum(g,2)]),fmt)||'Import an inventory CSV to see stock levels.')+'</section>'
   return table('Replenishment',['Product','Warehouse','Stock','Reorder','Shortfall'],inventory.map(r=>[...r,Math.max(0,r[3]-r[2])]).sort((a,b)=>b[4]-a[4]))
  }
- if(!rows.length){c.innerHTML='<section><h2>Start with your sales</h2><p>Choose Import CSV to download a template or view the sample workspace.</p></section>';return}
+ if(!rows.length){c.innerHTML='<section><h2>Start with your sales</h2><p>Choose Import Excel / CSV to download a template or view the sample workspace.</p></section>';return}
  const lo=$('from').value,hi=$('to').value
  if(!lo||!hi||hi<lo){c.textContent='Choose a valid date range.';return}
  const a=rows.filter(r=>r[2]>=lo&&r[2]<=hi&&(!$('cat').selectedIndex||r[5]===$('cat').value)&&(!$('region').selectedIndex||r[6]===$('region').value))
@@ -165,8 +169,49 @@ function render(){
  const points=trend(d,lo,hi)
  if(page===1)return table('Performance',['Period',...headers],points)
  if(page===2)c.insertAdjacentHTML('beforeend',`<section>${rank.filter(r=>r[3]>1).length} repeat customers · ${pct(rank.filter(r=>r[3]>1).length,rank.length)} repeat rate</section>`)
- if(!page)c.insertAdjacentHTML('beforeend',`<section><b>${safe(rank[0][0])}</b> leads with ${pct(rank[0][1],rev)} of revenue. ${rank.filter(r=>r[2]<0).length} categories have negative gross profit.</section>`)
+ if(!page)insights(c,d);if(!page)c.insertAdjacentHTML('beforeend',`<section><b>${safe(rank[0][0])}</b> leads with ${pct(rank[0][1],rev)} of revenue. ${rank.filter(r=>r[2]<0).length} categories have negative gross profit.</section>`)
  table(dim+' performance',[dim,...headers],rank)
 }
-api('me').then(info=>{me=info;if(!info.enabled){$('login').hidden=true;$('upload').hidden=true}return load(!me.uid)}).catch(()=>{$('content').textContent='Workspace unavailable. Refresh to retry.'})
-
+api('me').then(info=>{
+ me=info; $("login").hidden=$("upload").hidden=!info.enabled
+ if(info.uid)return load(false)
+ document.body.classList.add('welcome')
+ document.querySelector('main').insertAdjacentHTML('afterbegin','<div class="intro"><div class="brand"><i>◒</i> CommerceIQ</div><h1>Understand your sales.<br>Protect your margin.</h1><p>Import your orders and inventory from Excel or CSV. Find loss-making products, compare regions and decide what to restock.</p><div class="tools">'+(info.enabled?'<button class="primary" id="start">Sign in or create account →</button>':'<p>Private workspaces temporarily unavailable.</p>')+'<button id="preview">Explore demo</button></div><small>Demo uses synthetic data. Your workspace starts empty.</small></div>')
+ if(info.enabled)act('start',auth)
+ else{$('login').hidden=true;$('upload').hidden=true}
+ act('preview',async()=>{await load(true);one('.intro').remove()})
+}).catch(()=>{$('content').textContent='Workspace unavailable. Refresh to retry.'})
+function insights(c,d){
+ const products=aggregate(d,r=>r[4]).sort((a,b)=>a[2]-b[2])
+ const notes=[]
+ const worst=products[0]
+ if(worst[2]<0)notes.push('Review pricing and unit costs for '+safe(worst[0])+'. Its gross loss is '+money(-worst[2])+'.')
+ const returns=groups(d,r=>r[4]).map(([name,g])=>[name,sum(g,10),g.length]).sort((a,b)=>b[1]-a[1])[0]
+ if(returns[1])notes.push('Check return reasons for '+safe(returns[0])+'. '+returns[1]+' of '+returns[2]+' delivered lines came back.')
+ const restock=inventory.filter(r=>r[2]<r[3]).sort((a,b)=>(b[3]-b[2])-(a[3]-a[2]))[0]
+ if(restock)notes.push('Full inventory snapshot · '+safe(restock[0])+' in '+safe(restock[1])+' needs '+(restock[3]-restock[2])+' units to reach its reorder level.')
+ const points=products.filter(r=>r[1]>0&&r[3]>=3).map(r=>[Math.log1p(r[1]),Math.max(-1,r[2]/r[1]),r])
+ if(points.length>=6){
+  for(let j=0;j<2;j++){
+   const avg=sum(points,j)/points.length,sd=Math.sqrt(points.reduce((s,p)=>s+(p[j]-avg)**2,0)/points.length)||1
+   points.forEach(p=>p[j]=(p[j]-avg)/sd)
+  }
+  const sorted=points.sort((a,b)=>(a[0]-a[1])-(b[0]-b[1]))
+  let centers=[sorted[0],sorted[Math.floor(sorted.length/2)],sorted.at(-1)],buckets
+  for(let step=0;step<15;step++){
+   buckets=[[],[],[]]
+   for(const p of points){
+    const distances=centers.map(q=>(p[0]-q[0])**2+(p[1]-q[1])**2)
+    buckets[distances.indexOf(Math.min(...distances))].push(p)
+   }
+   centers=buckets.map((g,i)=>g.length?[sum(g,0)/g.length,sum(g,1)/g.length]:centers[i])
+  }
+  const i=centers.findIndex((p,j)=>p[0]>0&&p[1]<0&&buckets[j].length)
+  if(i>=0){
+   const g=buckets[i].map(p=>p[2]).sort((a,b)=>b[1]-a[1])
+   notes.push('Product clustering · '+g.length+' products group around higher revenue and lower margins. Start with '+safe(g[0][0])+' ('+pct(g[0][2],g[0][1])+' margin). Check discounts before expanding promotions.')
+  }
+ }
+ if(!notes.length)notes.push('Track '+safe(products.at(-1)[0])+' as your top gross profit contributor.')
+ c.insertAdjacentHTML('beforeend','<section><h2>What to review</h2>'+notes.map(n=>'<p>'+n+'</p>').join('')+'<small>Computed locally. K-means compares products by log revenue and margin when six or more products each have at least three delivered orders and positive sales.</small></section>')
+}

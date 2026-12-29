@@ -39,7 +39,7 @@ gate=threading.BoundedSemaphore(2)
 async def guard(r,call):
     if r.method=='POST':
         if r.headers.get('x-commerce')!='1':return Response(status_code=403)
-        if not r.headers.get('content-length','').isdigit() or int(r.headers['content-length'])>5000000:return Response(status_code=413)
+        if not r.headers.get('content-length','').isdigit() or int(r.headers['content-length'])>6500000:return Response(status_code=413)
         key=(r.client.host,r.url.path if r.url.path in ('/sql','/login','/import') else 'other')
         now=time.time()
         limits[key]=[t for t in limits[key] if now-t<60]
@@ -140,7 +140,7 @@ def parse(body,kind):
 def upload(r:Request,data:dict):
     uid=user(r);state=dataset(r);kind=data.get('kind')
     if kind not in ('sales','inventory'):raise HTTPException(400)
-    try:rows=parse(data['csv'],kind)
+    try:rows=parse(excel_csv(data['excel']) if 'excel' in data else data.get('csv',''),kind)
     except (ValueError,csv.Error) as e:raise HTTPException(400,str(e))
     if not data.get('save'):return {'count':len(rows)}
     state['records'][int(kind=='inventory')]=rows
@@ -186,3 +186,39 @@ def sql(r:Request,data:dict):
         return JSONResponse(query(records,str(data.get('sql',''))))
     except (sqlite3.Error,ValueError) as e:raise HTTPException(400,str(e))
     finally:gate.release()
+
+excel_gate=threading.BoundedSemaphore(1)
+def excel_csv(encoded):
+    from base64 import b64decode
+    from zipfile import ZipFile
+    from openpyxl import load_workbook
+    from datetime import datetime
+    if not excel_gate.acquire(False):raise HTTPException(429,'Another workbook is being checked. Try again.')
+    try:
+        buf=io.BytesIO(b64decode(encoded,validate=True))
+        with ZipFile(buf) as z:
+            if len(z.infolist())>500 or sum(i.file_size for i in z.infolist())>24000000:
+                raise ValueError('Workbook too large')
+        buf.seek(0)
+        wb=load_workbook(buf,read_only=True,data_only=False,keep_links=False)
+        with closing(wb):
+            sheet=wb.worksheets[0]
+            if (sheet.max_column or 0)>32 or (sheet.max_row or 0)>50001:raise ValueError()
+            output=io.StringIO()
+            writer=csv.writer(output)
+            for i,row in enumerate(sheet.iter_rows()):
+                if i>50000 or len(row)>32:raise ValueError()
+                values=[]
+                for cell in row:
+                    if cell.data_type in ('f','e'):raise ValueError()
+                    x=cell.value
+                    if isinstance(x,datetime):x=x.date()
+                    if len(str(x))>100:raise ValueError()
+                    values.append(x)
+                while values and values[-1] is None:values.pop()
+                writer.writerow(values)
+                if output.tell()>5000000:raise ValueError()
+            return output.getvalue()
+    except Exception:
+        raise HTTPException(400,'Use a smaller .xlsx with plain values, no formulas or errors, on the first sheet.')
+    finally:excel_gate.release()

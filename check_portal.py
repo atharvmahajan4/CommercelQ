@@ -19,3 +19,13 @@ with TestClient(app) as c:
     assert c.get('/data').json()['records']==[[],[]]
     assert post('sql',demo=True,sql='select count(*) from orders').json()['rows']==[[30000]]
     print('PASS')
+    import base64,io
+    from openpyxl import Workbook
+    wb=Workbook()
+    wb.active.append(fields.split(','))
+    wb.active.append([1,'a','2026-12-28','Delivered','Coat','Fashion','UP',1,120,-10,0])
+    buf=io.BytesIO()
+    wb.save(buf)
+    assert post('import',kind='sales',excel=base64.b64encode(buf.getvalue()).decode(),revision=0,save=True).is_success
+    assert post('sql',sql='SELECT SUM(profit) FROM sales').json()['rows']==[[-10]]
+    print('Excel PASS')
