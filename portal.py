@@ -11,28 +11,61 @@ url=os.getenv('DATABASE_URL')
 client=os.getenv('GOOGLE_CLIENT_ID','')
 local=os.getenv('LOCAL_TEST')=='1' and not url
 @contextmanager
-def db():
+def connection():
     if not url and not local:raise HTTPException(503,'Private workspaces are not configured')
     if local:
         with closing(sqlite3.connect('test.db')) as c, c:
             yield lambda q,p=():c.execute(q,p)
     else:
         import psycopg
-        with psycopg.connect(url,connect_timeout=10) as c:
+        for delay in (0,0.5,1.5):
+            time.sleep(delay)
+            try:
+                conn=psycopg.connect(url,connect_timeout=6)
+                break
+            except psycopg.OperationalError:
+                if delay==1.5:raise HTTPException(503,'Database waking up. Please retry.')
+        with conn as c:
             yield lambda q,p=():c.execute(q.replace('?','%s'),p)
 
-@app.on_event('startup')
+schema_ready=threading.Event()
+schema_lock=threading.Lock()
+
+@contextmanager
+def db():
+    if not schema_ready.is_set():
+        with schema_lock:
+            if not schema_ready.is_set():
+                setup()
+                schema_ready.set()
+    with connection() as run:
+        yield run
+
 def setup():
     if not url and not local: return
-    with db() as run:
+    with connection() as run:
         run('CREATE TABLE IF NOT EXISTS accounts(uid TEXT PRIMARY KEY, password TEXT, revision INTEGER DEFAULT 0, payload TEXT)')
         run('CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid TEXT REFERENCES accounts(uid), expiry BIGINT)')
 
-raw=Path('index.html').read_text().split('let rows=',1)[1]
-lines,stock=raw.split(', inventory=',1)
-sample=[json.loads(lines),json.loads(stock.split(']]',1)[0]+']]')]
-del raw,lines,stock
-packed=gzip.compress(json.dumps(sample).encode())
+from functools import lru_cache
+@lru_cache(maxsize=1)
+def samples():
+    raw=Path('index.html').read_text().split('let rows=',1)[1]
+    lines,stock=raw.split(', inventory=',1)
+    sample=[json.loads(lines),json.loads(stock.split(']]',1)[0]+']]')]
+    return sample,gzip.compress(json.dumps(sample).encode(),compresslevel=1)
+
+@app.get('/ready')
+def ready():
+    headers={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'}
+    try:
+        with db() as run:run('SELECT 1').fetchone()
+        return JSONResponse({'ready':True},headers=headers)
+    except Exception:return JSONResponse({'ready':False},503,headers=headers)
+
+@app.get('/recovery.js')
+def recovery():return FileResponse('recovery.js',media_type='application/javascript')
+
 limits=defaultdict(list)
 gate=threading.BoundedSemaphore(2)
 @app.middleware('http')
@@ -57,7 +90,7 @@ def ui(asset:str):
 @app.get('/healthz')
 def health():return {'ok':True}
 @app.get('/sample')
-def demo():return Response(packed,media_type='application/json',headers={'Content-Encoding':'gzip'})
+def demo():return Response(samples()[1],media_type='application/json',headers={'Content-Encoding':'gzip'})
 def token(r):return hashlib.sha256(r.cookies.get('session','').encode()).hexdigest()
 def user(r,required=True):
     if 'session' in r.cookies:
@@ -182,7 +215,7 @@ def query(records,sql):
 def sql(r:Request,data:dict):
     if not gate.acquire(False):raise HTTPException(429,'Busy, retry shortly')
     try:
-        records=sample if data.get('demo') else dataset(r)['records']
+        records=samples()[0] if data.get('demo') else dataset(r)['records']
         return JSONResponse(query(records,str(data.get('sql',''))))
     except (sqlite3.Error,ValueError) as e:raise HTTPException(400,str(e))
     finally:gate.release()
