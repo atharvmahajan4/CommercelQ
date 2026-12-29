@@ -1,7 +1,7 @@
 
 const $=id=>document.getElementById(id),one=s=>document.querySelector(s),dialog=one('dialog')
 const safe=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-const fmt=n=>n.toLocaleString('en-IN',{maximumFractionDigits:2}),money=n=>'₹'+fmt(n),pct=(x,y)=>y?(x*100/y).toFixed(1)+'%':'—'
+const fmt=n=>n.toLocaleString('en-IN',{maximumFractionDigits:2}),money=n=>'₹'+n.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}),pct=(x,y)=>y?(x*100/y).toFixed(1)+'%':'—'
 const pages=['Overview','Sales','Customers','Products','Inventory','Regions','Returns','SQL explorer','Methodology']
 let me,revision,rows=[],inventory=[],page=0,demo=true,serial=0,metric=1,groupBy='Auto',start,end
 const fields=['order_id,customer_id,ordered,status,product,category,state,qty,revenue,profit,returned','product,warehouse,stock,reorder']
@@ -17,10 +17,12 @@ async function api(path,data){
  if(!res.ok)throw Error((await res.json().catch(()=>({}))).detail||'Request failed. Retry or check your file size.')
  return res.json()
 }
+dialog.addEventListener?.('close',()=>{$('modal').replaceChildren()})
 function modal(html){$('error').textContent='';$('modal').innerHTML=html;if(!dialog.open)dialog.showModal()}
 function act(id,func){$(id).onclick=async e=>{e.preventDefault();let b=e.currentTarget;b.disabled=true;try{await func()}catch(err){if(dialog.open)$('error').textContent=err.message;else alert(err.message)}finally{b.disabled=false}}}
 function auth(){
- modal('<h2>Your workspace</h2><p>Use the same sign-in method each time. Google and username accounts are separate.</p><form id="credentials"><input id="name" autocomplete="username" placeholder="Username" required><input id="password" type="password" autocomplete="current-password" placeholder="Password · at least 10 characters" required><button class="primary" id="enter">Sign in</button> <button id="register">Create account</button></form><div id="google"></div>')
+ modal('<h2>Your workspace</h2><p>Use the same sign-in method each time. Google and username accounts are separate.</p><form id="credentials"><input id="name" autocomplete="username" placeholder="Username" required><input id="password" type="password" autocomplete="current-password" placeholder="Password · at least 10 characters" required><button class="primary" id="enter">Sign in</button> <button id="register">Create account</button></form><div id="google"></div><button id="recover">Forgot password?</button>')
+ act("recover",recoverPassword)
  for(const mode of ['enter','register'])act(mode,async()=>{await api('login',{mode,name:$('name').value,password:$('password').value});location.reload()})
  if(me.google){
   function show(){
@@ -36,36 +38,63 @@ function download(data,name){
  const csv=data.map(row=>row.map(x=>'"'+(typeof x==='string'&&/^\s*[=+@-]/.test(x)?"'":"")+String(x??'').replaceAll('"','""')+'"').join(',')).join('\r\n')
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));a.download=name+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
+
+async function historyView(){
+ const versions=await api('history')
+ modal('<h2>Restore a snapshot</h2><p>Restore both sales and stock. Your current version will be kept. The latest five snapshots are retained.</p>'+ (versions.map(([v,t,a])=>`<p>Before ${safe(a)} · ${new Date(t*1000).toLocaleString()}</p><button id="restore${v}">Restore v${v}</button>`).join('')||'No previous versions yet.'))
+ for(const [v] of versions)act('restore'+v,async()=>{
+  if(!confirm('Replace sales and inventory with version '+v+'?'))return
+  await api('restore',{target:v,revision});dialog.close();await load(false)
+ })
+}
 function upload(){
  if(!me?.uid)return auth()
  if(demo)return load(false).then(upload)
- modal('<h2>Import Excel / CSV</h2><p>Replace one dataset in your private workspace. Up to 50,000 lines and 4 MB. Use the template headers. Excel reads the first sheet only, with plain values. Download a backup first.</p><select id="kind"><option>Sales</option><option>Inventory</option></select><button id="template">Blank template</button> <button id="backup">Backup current CSV</button><p>Sales use YYYY-MM-DD, Delivered / Pending / Cancelled and returned 0 or 1. Use net INR amounts. Returned, cancelled and pending lines need zero revenue and profit.</p><input type="file" id="file" accept=".csv,.xlsx"><button id="check" class="primary">Check file</button><div id="confirm"></div>')
+ modal(`<h2>Bring in your data</h2><p>Excel or CSV · 4 MB per upload · 50,000 lines per dataset</p>
+ <label>Dataset<select id="kind"><option>Sales</option><option>Inventory</option></select></label>
+ <div class="tools"><button id="template">Blank CSV</button><button id="backup">Download current data</button></div>
+ <label>Import mode<select id="mode"><option value="append">Append · only new records</option><option value="merge">Merge · replace matching records</option><option value="replace">Replace entire dataset</option></select></label>
+ <small id="explain"></small><input type="file" id="file" accept=".csv,.xlsx"><label id="sheetLabel" hidden>Worksheet number<input id="sheet" type="number" min="1" value="1"></label>
+ <details><summary>Paste rows or check the format</summary><p id="rules"></p><textarea id="paste" placeholder="Include the header row"></textarea><button id="headerRow">Insert headers</button></details>
+ <p><button id="check" class="primary">Preview changes →</button></p><div id="confirm"></div>`)
  const k=()=>$('kind').selectedIndex
  act('template',()=>download([fields[k()].split(',')],'template'))
  act('backup',()=>download([fields[k()].split(','),...(k()?inventory:rows)],'backup'))
- $('kind').onchange=$('file').onchange=()=>$('confirm').replaceChildren()
+ act('headerRow',()=>{if(!$('paste').value)$('paste').value=fields[k()]+'\n';reset()})
+ let version=0
+ function reset(){
+  version++;$('confirm').replaceChildren();$('error').textContent=''
+  $('sheetLabel').hidden=!/\.xlsx$/i.test($('file').files[0]?.name||'')
+  $('explain').textContent=['Matching records will stop the import.',k()?'Matching product and warehouse pairs are replaced.':'Include every line for each order ID. Matching orders are replaced in full.','All current '+$('kind').value.toLowerCase()+' lines will be replaced.'][$('mode').selectedIndex]
+  $('rules').textContent=fields[k()]+' · '+(k()?'Stock and reorder must be whole numbers.':'Use YYYY-MM-DD, Delivered / Pending / Cancelled, net INR and returned 0 or 1. Returns, cancelled and pending lines require zero revenue and profit.')
+ }
+ for(const id of ['kind','mode','file','paste','sheet'])$(id).oninput=reset
+ reset()
  act('check',async()=>{
-  const file=$('file').files[0],kind=$('kind').value.toLowerCase()
-  if(!file||file.size>4000000)throw Error('Choose a CSV or XLSX under 4 MB')
-  const data={kind,revision}
-  if(file.name.toLowerCase().endsWith('.xlsx')){
-    data.excel=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Cannot read workbook'));reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(file)})
-  }else data.csv=await file.text()
+  reset()
+  const seq=version,file=$('file').files[0],kind=$('kind').value.toLowerCase(),mode=$('mode').value
+  const data={kind,revision,mode,sheet:+$('sheet').value}
+  if(file&&$('paste').value.trim())throw Error('Choose a file or pasted CSV, one at a time.')
+  if(file?.size>4000000)throw Error('Choose a file under 4 MB.')
+  if(file?.name.toLowerCase().endsWith('.xlsx')){
+   data.excel=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Cannot read workbook'));reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(file)})
+  }else data.csv=file?await file.text():$('paste').value
   const result=await api('import',data)
-  if(file!==$('file').files[0]||kind!==$('kind').value.toLowerCase())return
-  $('error').textContent=''
-  $('confirm').innerHTML=`<p>${result.count} valid rows</p><button id="save">Replace ${kind} and save</button>`
-  act('save',async()=>{await api('import',{...data,save:true});dialog.close();page=kind==='inventory'?4:0;await load(false)})
+  if(seq!==version||!$('confirm'))return
+  $('confirm').innerHTML=`<p>${result.count} incoming · ${result.removed} removed · <b>${result.total} after import</b></p><div class="wrap"><table>${[fields[k()].split(','),...result.preview].map(row=>'<tr>'+row.map(v=>'<td>'+safe(v)+'</td>').join('')+'</tr>').join('')}</table></div><button id="save" class="primary">Confirm ${mode} · ${kind}</button>`
+  act('save',async()=>{if(seq!==version)return;await api('import',{...data,save:true});dialog.close();page=kind==='inventory'?4:0;await load(false)})
  })
 }
+
 const options=a=>a.map(v=>'<option>'+safe(v)+'</option>').join('')
 async function load(isSample){
- document.body.classList.remove('welcome');const n=++serial
+ const n=++serial
  const data=await api(isSample?'sample':'data')
- if(n!==serial)return
+ if(n!==serial)return;document.body.classList.remove('welcome')
  demo=isSample;revision=data.revision;[rows,inventory]=demo?data:data.records
  $('source').textContent=demo?'Sample · Synthetic retail orders':'My workspace · Saved in cloud'
- $('switch').hidden=!me.uid;$('switch').textContent=demo?'My workspace':'View sample'
+ $("security").hidden=demo||!me.uid||me.uid.startsWith("google:")
+ $('versions').hidden=demo||!me.uid;$('versions').onclick=()=>historyView().catch(e=>alert(e.message));$('switch').hidden=!me.uid;$('switch').textContent=demo?'My workspace':'View sample'
  $('account').textContent=me.uid?.startsWith('google:')?'Google account':me.uid||'Guest preview'
  $('login').textContent=me.uid?'Sign out':'Sign in / Register'
  const dates=rows.map(r=>r[2]).sort()
@@ -88,14 +117,14 @@ function bars(a,fn=money){
  return a.slice(0,8).map(([label,v])=>`<div class="line"><span>${safe(label)}</span><b>${fn(v)}</b></div><div class="bar"><i class="${v<0?'neg':''}" style="width:${Math.abs(v)*100/max}%"></i></div>`).join('')
 }
 function table(title,headers,data){
- $('content').insertAdjacentHTML('beforeend',`<section><div class="tools"><b>${title}</b><input id="search" placeholder="Search rows"><button id="csv">Export CSV ↓</button><button id="print">Print / PDF</button></div><div class="wrap"><table><thead><tr>${headers.map((x,i)=>'<th><button data-col="'+i+'">'+safe(x)+' ↕</button></th>').join('')}</tr></thead><tbody></tbody></table></div><div class="tools"><b id="total"></b><button id="prev">←</button><button id="next">→</button></div></section>`)
+ $('content').insertAdjacentHTML('beforeend',`<section><div class="tools"><b>${title}</b><input id="search" placeholder="Search rows"><button id="csv">Export CSV ↓</button><button id="print">Print page / PDF</button></div><div class="wrap"><table><thead><tr>${headers.map((x,i)=>'<th><button data-col="'+i+'">'+safe(x)+' ↕</button></th>').join('')}</tr></thead><tbody></tbody></table></div><div class="tools"><b id="total"></b><button id="prev">←</button><button id="next">→</button></div></section>`)
  let pos=0,col=-1,dir=1,list=data
  function draw(){
-  one('tbody').innerHTML=list.slice(pos,pos+50).map(r=>'<tr>'+r.map(x=>'<td>'+safe(typeof x==='number'?fmt(x):x)+'</td>').join('')+'</tr>').join('')
+  one('tbody').innerHTML=list.slice(pos,pos+50).map(r=>'<tr>'+r.map((x,i)=>'<td>'+safe(typeof x==='number'&&!/^(customer|customer_id|order_id)$/i.test(headers[i])?fmt(x):x)+'</td>').join('')+'</tr>').join('')
   $('total').textContent=list.length?`${pos+1}–${Math.min(pos+50,list.length)} of ${list.length}`:'No matching records'
   $('prev').disabled=!pos;$('next').disabled=pos+50>=list.length
  }
- $('search').oninput=()=>{list=data.filter(r=>r.join(' ').toLowerCase().includes($('search').value.toLowerCase()));pos=0;draw()}
+ $('search').oninput=()=>{list=data.filter(r=>{const q=$('search').value.trim().toLowerCase();if(!q)return true;if(headers[0]==='Customer')return String(r[0]).toLowerCase()===q||String(r[0])===q.replaceAll(',','');return r.some(x=>String(x).toLowerCase().includes(q)||typeof x==='number'&&fmt(x).includes(q))});pos=0;draw()}
  document.querySelectorAll('[data-col]').forEach(b=>b.onclick=()=>{let i=+b.dataset.col;dir=i===col?-dir:1;col=i;list=[...list].sort((a,b)=>dir*(typeof a[i]==='number'&&typeof b[i]==='number'?a[i]-b[i]:String(a[i]).localeCompare(String(b[i]),'en',{numeric:true})));pos=0;draw()})
  $('prev').onclick=()=>{pos-=50;draw()};$('next').onclick=()=>{pos+=50;draw()}
  $('csv').onclick=()=>download([headers,...list],'CommerceIQ-'+pages[page]);$('print').onclick=()=>print();draw()
@@ -129,19 +158,71 @@ const queries={
  'Monthly performance':"SELECT substr(ordered,1,7) AS month, SUM(revenue) AS revenue, COUNT(DISTINCT order_id) AS orders FROM sales WHERE status='Delivered' GROUP BY month ORDER BY month",
  'Product leaders':'WITH totals AS (SELECT product, SUM(revenue) AS value FROM sales GROUP BY product) SELECT product, value, RANK() OVER (ORDER BY value DESC) AS position FROM totals LIMIT 20',
  'Restock':'SELECT *, reorder-stock AS shortage FROM inventory WHERE stock<reorder ORDER BY shortage DESC',
- 'Customer retention':"SELECT customer_id, COUNT(*) AS orders FROM orders WHERE status='Delivered' GROUP BY customer_id HAVING COUNT(*)>1 ORDER BY orders DESC"
+ 'Customer retention':"SELECT customer_id, COUNT(*) AS orders FROM orders WHERE status='Delivered' GROUP BY customer_id HAVING COUNT(*)>1 ORDER BY orders DESC, customer_id"
 }
+
 function explorer(c){
- c.innerHTML=`<section><h2>Query your dataset</h2><small>Read-only SQLite · Full selected workspace · 500 rows maximum</small><p>sales (${fields[0]})<br>orders (order_id, customer_id, ordered, status)<br>inventory (${fields[1]})</p><select id="example">${options(Object.keys(queries))}</select><textarea id="sql" spellcheck="false"></textarea><button class="primary" id="run">Run SQL ▶</button> <span id="status"></span></section>`
- $('example').onchange=()=>$('sql').value=queries[$('example').value];$('example').onchange()
- act('run',async()=>{
-  const b=$('run');$('status').textContent='Running…';c.children[1]?.remove()
-  try{let q=await api('sql',{demo,sql:$('sql').value})
-   if(!b.isConnected)return
-   $('status').textContent=q.more?'First 500 rows':'Complete';table('Results',q.columns,q.rows)
+ let offset=0,last='',history=[],saved=[]
+ const shelf='cq:'+JSON.stringify([me?.uid,demo])
+ try{saved=JSON.parse(localStorage.getItem(shelf)||'[]')}catch{}
+ c.innerHTML=`<section><h2>SQL workspace</h2><small>Read-only SQLite · Full dataset · 500 rows per batch. Use ORDER BY for consistent batches.</small><details><summary>Tables & columns</summary><p>sales (${fields[0]})<br>orders (order_id, customer_id, ordered, status)<br>inventory (${fields[1]})</p></details><div class="tools"><select id="example" aria-label="Query template">${options(Object.keys(queries))}</select><select id="library" aria-label="Query library"></select></div><textarea id="sql" aria-label="SQL statement" spellcheck="false"></textarea><div class="tools"><button class="primary" id="run">Run SQL ▶</button><button id="bookmark">Save on device</button><button id="forget">Clear saved</button><button id="backBatch">Previous 500</button><button id="moreBatch">Next 500</button><span id="status" role="status"></span></div><div id="plot"></div></section>`
+ const editor=$('sql')
+ function refresh(){
+  $('library').innerHTML=options(['Saved & recent',...saved.map(s=>'Saved · '+s.slice(0,38)),...history.map(s=>'Recent · '+s.slice(0,38))])
+ }
+ refresh()
+ act('bookmark',()=>{if(editor.value.trim()){saved=[editor.value,...saved.filter(x=>x!==editor.value)].slice(0,15);localStorage.setItem(shelf,JSON.stringify(saved));refresh()}})
+ act('forget',()=>{if(confirm('Clear saved queries for this workspace on this browser?')){saved=[];localStorage.removeItem(shelf);refresh()}})
+ function clear(){c.children[1]?.remove();$('plot').replaceChildren();$('backBatch').hidden=$('moreBatch').hidden=true;$('status').textContent=''}
+ editor.oninput=clear
+ $('library').onchange=()=>{if($('library').selectedIndex){editor.value=[...saved,...history][$('library').selectedIndex-1];clear()}}
+ $('example').onchange=()=>{editor.value=queries[$('example').value];clear()};$('example').onchange()
+ async function run(start){
+  const b=$('run'),sql=editor.value,t=performance.now()
+  clear();$('status').textContent='Running…';b.disabled=true
+  try{
+   const q=await api('sql',{demo,sql,offset:start})
+   if(!b.isConnected||editor.value!==sql)return
+   last=sql;offset=start;history=[sql,...history.filter(x=>x!==sql)].slice(0,12);refresh()
+   $('status').textContent=`${q.rows.length} rows · offset ${offset} · ${Math.round(performance.now()-t)} ms`
+   $('backBatch').hidden=!offset;$('moreBatch').hidden=!q.more
+   if(q.columns.length===2&&q.rows.length>1&&q.rows.every(r=>typeof r[1]==='number'))$('plot').innerHTML='<h2>'+safe(q.columns[1])+' · first results</h2>'+bars(q.rows,fmt)
+   table('Results · current batch',q.columns,q.rows)
   }catch(e){if(b.isConnected)$('status').textContent=e.message}
- })
+  finally{b.disabled=false}
+ }
+ $('run').onclick=()=>run(0)
+ $('backBatch').onclick=()=>run(Math.max(0,offset-500))
+ $('moreBatch').onclick=()=>run(offset+500)
+ editor.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!$('run').disabled){e.preventDefault();run(0)}}
 }
+
+
+function comparison(a,d,lo,hi){
+ const days=Math.round((new Date(hi)-new Date(lo))/86400000)+1
+ const before=day(lo,-days),prev=rows.filter(r=>r[2]>=before&&r[2]<lo&&r[3]==='Delivered'&&(!$('cat').selectedIndex||r[5]===$('cat').value)&&(!$('region').selectedIndex||r[6]===$('region').value))
+ const note=(v,p)=>before<start||!prev.length||p<=0?'No comparable period':(v>p?'+':'')+pct(v-p,p)+' vs prior '+days+' days'
+ const revenue=sum(d,8),profit=sum(d,9),orders=count(d,0)
+ const cancelled=count(a.filter(r=>r[3]==='Cancelled'),0),pending=count(a.filter(r=>r[3]==='Pending'),0)
+ return cards([['Net revenue',money(revenue),note(revenue,sum(prev,8))],['Gross profit',money(profit),pct(profit,revenue)+' margin · '+note(profit,sum(prev,9))],['Delivered orders',fmt(orders),note(orders,count(prev,0))],['Returned lines',fmt(sum(d,10)),pct(sum(d,10),d.length)+' of delivered lines']])+`<div class="strip"><span>Customers <b>${fmt(count(d,1))}</b></span><span>Average order <b>${money(revenue/(orders||1))}</b></span><span>Pending <b>${fmt(pending)}</b></span><span>Cancelled <b>${fmt(cancelled)}</b></span></div>`
+}
+function plan(d){
+ const monthly=aggregate(d,r=>r[2].slice(0,7)).sort((a,b)=>a[0].localeCompare(b[0]))
+ const finished=monthly.filter(r=>r[0]+'-01'>=$('from').value&&day(r[0]+'-01',32).slice(0,7)+'-01'<=day($('to').value,1)).slice(-6)
+ const dates=finished.map(r=>new Date(r[0]+'-01'))
+ let forecast='Select at least three consecutive full months with delivered sales.'
+ if(finished.length>=3&&dates.every((dt,i)=>!i||dt-dates[i-1]<=31*86400000)){
+  const n=finished.length,mid=(n-1)/2,mean=sum(finished,1)/n
+  const slope=finished.reduce((s,r,i)=>s+(i-mid)*(r[1]-mean),0)/finished.reduce((s,r,i)=>s+(i-mid)**2,0)
+  const next=day(finished.at(-1)[0]+'-01',32).slice(0,7)
+  forecast=`<strong>${money(Math.max(0,mean+slope*(n-mid)))}</strong> projected for ${next} · linear trend over ${n} full months. Assumes complete data and excludes seasonality.`
+ }
+ $('content').insertAdjacentHTML('beforeend',`<section class="plan"><div><h2>Revenue outlook</h2>${forecast}</div><div><h2>Period target</h2><input type="number" min="1" aria-label="Revenue target" id="goal" placeholder="Target in ₹"><p id="gap"></p></div></section>`)
+ const rev=sum(d,8)
+ $('goal').oninput=()=>{let x=+$('goal').value;$('gap').textContent=x>0?pct(rev,x)+' reached · '+money(Math.abs(x-rev))+(rev>=x?' above target':' to go'):'Enter a target to compare with filtered revenue.'}
+ $('goal').oninput()
+}
+
 function render(){
  const c=$('content');c.innerHTML=''
  one('h1').textContent=pages[page]
@@ -152,25 +233,31 @@ function render(){
  if(page===4){
   const low=inventory.filter(r=>r[2]<r[3])
   c.innerHTML=cards([['Products',count(inventory,0),'Distinct names'],['Units',fmt(sum(inventory,2)),'Across warehouses'],['Below reorder',low.length,'Stock lines'],['Stockouts',inventory.filter(r=>!r[2]).length,'Zero units']])+'<section><h2>Stock by warehouse</h2>'+ (bars(groups(inventory,r=>r[1]).map(([k,g])=>[k,sum(g,2)]),fmt)||'Import an inventory CSV to see stock levels.')+'</section>'
+  if(rows.length&&inventory.length){
+   const cutoff=day(end,-29)
+   const units=new Map(aggregate(rows.filter(r=>r[3]==='Delivered'&&r[2]>=cutoff),r=>r[4]).map(r=>[r[0],r[4]]))
+   const risks=groups(inventory,r=>r[0]).map(([k,g])=>[k,sum(g,2),units.get(k)||0]).filter(r=>r[2]&&r[1]*30/r[2]<7).sort((a,b)=>a[1]/a[2]-b[1]/b[2])
+   c.insertAdjacentHTML('beforeend','<section><h2>Under seven days of stock · '+risks.length+' products</h2><p>All warehouses combined. Based on net units sold in the 30 days ending '+safe(end)+'. Assumes complete sales data and steady demand.</p>'+risks.slice(0,8).map(([k,q,u])=>'<div class="line"><span>'+safe(k)+'</span><b>'+fmt(30*q/u)+' days left</b></div>').join('')+'</section>')
+  }
   return table('Replenishment',['Product','Warehouse','Stock','Reorder','Shortfall'],inventory.map(r=>[...r,Math.max(0,r[3]-r[2])]).sort((a,b)=>b[4]-a[4]))
  }
- if(!rows.length){c.innerHTML='<section><h2>Start with your sales</h2><p>Choose Import Excel / CSV to download a template or view the sample workspace.</p></section>';return}
+ if(!rows.length){c.innerHTML='<section><h2>Start with your sales</h2><p>Choose Import Excel / CSV to download a template or paste sales rows. Your personal workspace is separate from the demo.</p></section>';return}
  const lo=$('from').value,hi=$('to').value
  if(!lo||!hi||hi<lo){c.textContent='Choose a valid date range.';return}
  const a=rows.filter(r=>r[2]>=lo&&r[2]<=hi&&(!$('cat').selectedIndex||r[5]===$('cat').value)&&(!$('region').selectedIndex||r[6]===$('region').value))
  const d=a.filter(r=>r[3]==='Delivered'),rev=sum(d,8),profit=sum(d,9),orders=count(d,0)
  if(!a.length||(!d.length&&page!==6)){c.innerHTML='<section>No matching delivered orders. <button id="clear">Reset filters</button></section>';$('clear').onclick=()=>load(demo);return}
  const headers=['Revenue ₹','Profit ₹','Orders','Units']
- c.innerHTML=cards([['Net revenue',money(rev),fmt(count(d,1))+' customers'],['Gross profit',money(profit),pct(profit,rev)+' margin'],['Delivered orders',fmt(orders),money(rev/(orders||1))+' per order'],['Returned lines',fmt(sum(d,10)),pct(sum(d,10),d.length)+' of lines']])
+ c.innerHTML=comparison(a,d,lo,hi)
  if(page===6)return table('Returns · '+count(a.filter(r=>r[3]==='Cancelled'),0)+' cancelled orders',['Category','Delivered lines','Returned','Rate %'],groups(d,r=>r[5]).map(([k,g])=>[k,g.length,sum(g,10),100*sum(g,10)/g.length]))
  const dim=['Category','Category','Customer','Product','','State'][page]
  const rank=aggregate(d,r=>r[[5,5,1,4,0,6][page]]).sort((a,b)=>b[1]-a[1])
  c.insertAdjacentHTML('beforeend',`<div class="grid"><section id="chart"></section><section><h2>${dim} revenue</h2>${bars(rank)}</section></div>`)
  const points=trend(d,lo,hi)
- if(page===1)return table('Performance',['Period',...headers],points)
+ if(page===1)plan(d);if(page===1)return table('Performance',['Period',...headers],points)
  if(page===2)c.insertAdjacentHTML('beforeend',`<section>${rank.filter(r=>r[3]>1).length} repeat customers · ${pct(rank.filter(r=>r[3]>1).length,rank.length)} repeat rate</section>`)
- if(!page)insights(c,d);if(!page)c.insertAdjacentHTML('beforeend',`<section><b>${safe(rank[0][0])}</b> leads with ${pct(rank[0][1],rev)} of revenue. ${rank.filter(r=>r[2]<0).length} categories have negative gross profit.</section>`)
- table(dim+' performance',[dim,...headers],rank)
+ if(!page){plan(d);insights(c,d)};if(!page)c.insertAdjacentHTML('beforeend',`<section><b>${safe(rank[0][0])}</b> leads with ${pct(rank[0][1],rev)} of revenue. ${rank.filter(r=>r[2]<0).length} categories have negative gross profit.</section>`)
+ table(dim+' performance',[dim,...headers,'Margin %',...(page===2?['Segment']:[])],rank.map(r=>[...r,r[1]?100*r[2]/r[1]:'—',...(page===2?[r[3]>=5?'Frequent':r[3]>1?'Returning':'Single order']:[])]))
 }
 api('me').then(info=>{
  me=info; $("login").hidden=$("upload").hidden=!info.enabled
@@ -180,7 +267,7 @@ api('me').then(info=>{
  if(info.enabled)act('start',auth)
  else{$('login').hidden=true;$('upload').hidden=true}
  act('preview',async()=>{await load(true);one('.intro').remove()})
-}).catch(()=>{$('content').textContent='Workspace unavailable. Refresh to retry.'})
+}).catch(()=>{document.body.classList.remove('welcome');$('content').textContent='Workspace unavailable. Refresh to retry.'})
 function insights(c,d){
  const products=aggregate(d,r=>r[4]).sort((a,b)=>a[2]-b[2])
  const notes=[]
@@ -214,4 +301,16 @@ function insights(c,d){
  }
  if(!notes.length)notes.push('Track '+safe(products.at(-1)[0])+' as your top gross profit contributor.')
  c.insertAdjacentHTML('beforeend','<section><h2>What to review</h2>'+notes.map(n=>'<p>'+n+'</p>').join('')+'<small>Computed locally. K-means compares products by log revenue and margin when six or more products each have at least three delivered orders and positive sales.</small></section>')
+}
+
+act('security',()=>{
+ modal('<h2>Account recovery</h2><p>Generate a one-time key before you lose your password. A new key replaces any old one. Keep it private.</p><input type="password" id="current" autocomplete="current-password" placeholder="Current password"><button id="issue">Generate key</button>')
+ act('issue',async()=>{
+  const result=await api('recovery-key',{password:$('current').value})
+  modal('<h2>Save this key privately</h2><p>You will only see it once. Store it in your password manager.</p><code style="overflow-wrap:anywhere">'+safe(result.key)+'</code>')
+ })
+})
+function recoverPassword(){
+ modal('<h2>Reset password</h2><p>Use the key generated in your workspace. This signs you out everywhere. For Google accounts, use Google recovery.</p><input id="resetName" autocomplete="username" placeholder="Username"><input id="code" type="password" placeholder="One-time recovery key"><input id="newPass" type="password" autocomplete="new-password" placeholder="New password · 10–128 characters"><button id="resetNow">Reset and sign out</button>')
+ act('resetNow',async()=>{await api('recover',{name:$('resetName').value,key:$('code').value,password:$('newPass').value});auth();$('error').textContent='Password updated. Sign in again.'})
 }

@@ -45,6 +45,8 @@ def setup():
     if not url and not local: return
     with connection() as run:
         run('CREATE TABLE IF NOT EXISTS accounts(uid TEXT PRIMARY KEY, password TEXT, revision INTEGER DEFAULT 0, payload TEXT)')
+        run('CREATE TABLE IF NOT EXISTS recovery(uid TEXT PRIMARY KEY REFERENCES accounts(uid),digest TEXT NOT NULL)')
+        run('CREATE TABLE IF NOT EXISTS snapshots(uid TEXT REFERENCES accounts(uid),rev INTEGER,saved BIGINT,reason TEXT,body BYTEA,PRIMARY KEY(uid,rev))')
         run('CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid TEXT REFERENCES accounts(uid), expiry BIGINT)')
 
 from functools import lru_cache
@@ -145,10 +147,16 @@ fields='order_id,customer_id,ordered,status,product,category,state,qty,revenue,p
 def parse(body,kind):
     stock=kind=='inventory'
     reader=csv.reader(io.StringIO(body.lstrip('\ufeff')),strict=True)
-    if next(reader,[])!=('product,warehouse,stock,reorder' if stock else fields).split(','):raise ValueError('Use the exact template headers')
-    rows=[];seen={}
-    for i,row in enumerate(reader,2):
-        if not row:continue
+    expected=('product,warehouse,stock,reorder' if stock else fields).split(',')
+    header=[re.sub('[ -]+','_',v.strip().lower()) for v in next(reader,[])]
+    if sorted(header)!=sorted(expected):raise ValueError('Expected columns in any order: '+', '.join(expected))
+    order=[header.index(x) for x in expected]
+    rows=[];seen={};unique=set()
+    for i,line in enumerate(reader,2):
+        if not line:continue
+        if len(line)!=len(order):raise ValueError(f'Row {i}: expected {len(order)} columns')
+        row=[line[j].strip() for j in order]
+        if not stock:row[3]=row[3].title()
         try:
             if i>50001 or len(row)!=(4 if stock else 11):raise ValueError()
             if any(not x.strip() or len(x)>100 or x!=x.strip() for x in row):raise ValueError()
@@ -165,23 +173,67 @@ def parse(body,kind):
                 q,v,p,t=row[7:]
                 if not (0<q<=1000000 and 0<=v<=1e10 and -1e10<=p<=v and t in (0,1)):raise ValueError()
                 if (row[3]!='Delivered' or t) and (p or v or (t and row[3]!='Delivered')):raise ValueError()
-            rows.append(row)
-        except Exception:raise ValueError(f'Check CSV row {i}. Returned and non-delivered lines require zero net revenue and profit.')
+        except Exception:
+            msg='Use unique product and warehouse pairs and non-negative whole quantities.' if stock else 'Check IDs, date, status, positive quantity and amounts. Non-delivered or returned lines need zero net revenue and profit.'
+            raise ValueError(f'Row {i}: {msg}')
+        if tuple(row) in unique:raise ValueError(f'Row {i} duplicates an earlier line. Review it before importing.')
+        unique.add(tuple(row))
+        rows.append(row)
     if not rows:raise ValueError('Empty CSV')
     return rows
-@app.post('/import')
-def upload(r:Request,data:dict):
-    uid=user(r);state=dataset(r);kind=data.get('kind')
-    if kind not in ('sales','inventory'):raise HTTPException(400)
-    try:rows=parse(excel_csv(data['excel']) if 'excel' in data else data.get('csv',''),kind)
-    except (ValueError,csv.Error) as e:raise HTTPException(400,str(e))
-    if not data.get('save'):return {'count':len(rows)}
-    state['records'][int(kind=='inventory')]=rows
+def persist(uid,revision,records,action):
     with db() as run:
-        if not run('UPDATE accounts SET payload=?,revision=revision+1 WHERE uid=? AND revision=? RETURNING revision',(json.dumps(state['records']),uid,data.get('revision'))).fetchone():raise HTTPException(409,'Workspace changed. Refresh before importing.')
+        old=run('SELECT payload FROM accounts WHERE uid=? AND revision=?',(uid,revision)).fetchone()
+        if not old or not run('UPDATE accounts SET payload=?,revision=revision+1 WHERE uid=? AND revision=? RETURNING revision',(json.dumps(records),uid,revision)).fetchone():
+            raise HTTPException(409,'Another change was saved. Reload before continuing.')
+        if old[0]:
+            run('INSERT INTO snapshots(uid,rev,saved,reason,body) VALUES(?,?,?,?,?)',(uid,revision,int(time.time()),action,gzip.compress(old[0].encode(),1)))
+        run('DELETE FROM snapshots WHERE uid=? AND rev<=?',(uid,revision-5))
     return {'ok':True}
 
-def query(records,sql):
+@app.get('/history')
+def versions(r:Request):
+    uid=user(r)
+    with db() as run:
+        return run('SELECT rev,saved,reason FROM snapshots WHERE uid=? ORDER BY rev DESC',(uid,)).fetchall()
+
+@app.post('/restore')
+def restore(r:Request,data:dict):
+    uid=user(r)
+    with db() as run:
+        row=run('SELECT body FROM snapshots WHERE uid=? AND rev=?',(uid,data.get('target'))).fetchone()
+    if not row:raise HTTPException(404,'Snapshot unavailable')
+    return persist(uid,data.get('revision'),json.loads(gzip.decompress(row[0])),'restore')
+
+@app.post('/import')
+def upload(r:Request,data:dict):
+    uid=user(r)
+    state=dataset(r)
+    kind=data.get('kind')
+    mode=data.get('mode','append')
+    if kind not in ('sales','inventory') or mode not in ('append','merge','replace'):raise HTTPException(400,'Unknown import option')
+    if state['revision']!=data.get('revision'):raise HTTPException(409,'Workspace changed. Reload before importing.')
+    try:
+        raw=excel_csv(data['excel'],data.get('sheet',1)) if 'excel' in data else data.get('csv','')
+        incoming=parse(raw,kind)
+    except (ValueError,csv.Error) as e:raise HTTPException(400,str(e))
+    slot=int(kind=='inventory')
+    existing=state['records'][slot]
+    def key(row):return (row[0],row[1]) if slot else row[0]
+    keys=set(map(key,incoming))
+    matched=[row for row in existing if key(row) in keys]
+    if matched and mode=='append':
+        raise HTTPException(409,f'{len(matched)} existing lines overlap. Use merge to replace matching orders or stock entries.')
+    keep=[] if mode=='replace' else [row for row in existing if key(row) not in keys]
+    combined=keep+incoming
+    if len(combined)>50000:raise HTTPException(400,'Limit is 50,000 lines per dataset.')
+    if not data.get('save'):
+        return dict(count=len(incoming),removed=len(existing)-len(keep),total=len(combined),preview=incoming[:4])
+    state['records'][slot]=combined
+    return persist(uid,state['revision'],state['records'],mode+' '+kind)
+
+def query(records,sql,offset=0):
+    if type(offset)!=int or not 0<=offset<=100000:raise ValueError("Page out of range")
     if not re.match(r'(?i)\s*(select|with)\b',sql) or len(sql)>5000:raise ValueError('Use one SELECT or WITH query')
     with closing(sqlite3.connect(':memory:')) as c:
         c.execute('CREATE TABLE sales('+fields+')')
@@ -204,7 +256,8 @@ def query(records,sql):
         cur=c.execute(sql)
         rows=[]
         size=0
-        for row in cur:
+        for index,row in enumerate(cur):
+            if index<offset:continue
             if any(isinstance(x,bytes) for x in row):raise ValueError('Binary values are not supported')
             size+=sum(len(str(x)) for x in row)
             if size>1000000:raise ValueError('Select fewer or smaller fields')
@@ -216,12 +269,12 @@ def sql(r:Request,data:dict):
     if not gate.acquire(False):raise HTTPException(429,'Busy, retry shortly')
     try:
         records=samples()[0] if data.get('demo') else dataset(r)['records']
-        return JSONResponse(query(records,str(data.get('sql',''))))
+        return JSONResponse(query(records,str(data.get('sql','')),data.get('offset',0)))
     except (sqlite3.Error,ValueError) as e:raise HTTPException(400,str(e))
     finally:gate.release()
 
 excel_gate=threading.BoundedSemaphore(1)
-def excel_csv(encoded):
+def excel_csv(encoded,sheet_number=1):
     from base64 import b64decode
     from zipfile import ZipFile
     from openpyxl import load_workbook
@@ -235,7 +288,8 @@ def excel_csv(encoded):
         buf.seek(0)
         wb=load_workbook(buf,read_only=True,data_only=False,keep_links=False)
         with closing(wb):
-            sheet=wb.worksheets[0]
+            if type(sheet_number)!=int or not 1<=sheet_number<=len(wb.worksheets):raise ValueError()
+            sheet=wb.worksheets[sheet_number-1]
             if (sheet.max_column or 0)>32 or (sheet.max_row or 0)>50001:raise ValueError()
             output=io.StringIO()
             writer=csv.writer(output)
@@ -253,5 +307,34 @@ def excel_csv(encoded):
                 if output.tell()>5000000:raise ValueError()
             return output.getvalue()
     except Exception:
-        raise HTTPException(400,'Use a smaller .xlsx with plain values, no formulas or errors, on the first sheet.')
+        raise HTTPException(400,'Use a smaller .xlsx with plain values, no formulas or errors, on the selected sheet.')
     finally:excel_gate.release()
+
+
+@app.post('/recovery-key')
+def issue_key(r:Request,data:dict):
+    uid=user(r)
+    if uid.startswith('google:'):raise HTTPException(400,'Use Google account recovery')
+    with db() as run:
+        stored=run('SELECT password FROM accounts WHERE uid=?',(uid,)).fetchone()[0]
+        supplied=str(data.get('password',''))[:129]
+        actual=stored[:32]+hashlib.pbkdf2_hmac('sha256',supplied.encode(),bytes.fromhex(stored[:32]),600000).hex()
+        if not secrets.compare_digest(stored,actual):raise HTTPException(401,'Check current password')
+        code=secrets.token_urlsafe(32)
+        run('INSERT INTO recovery(uid,digest) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET digest=excluded.digest',(uid,hashlib.sha256(code.encode()).hexdigest()))
+    return {'key':code}
+
+@app.post('/recover')
+def recover(data:dict):
+    uid=str(data.get('name','')).strip().lower()
+    password=str(data.get('password',''))
+    if not 10<=len(password)<=128:raise HTTPException(400,'Choose a 10–128 character password')
+    digest=hashlib.sha256(str(data.get('key','')).strip().encode()).hexdigest()
+    with db() as run:
+        if not run('DELETE FROM recovery WHERE uid=? AND digest=? RETURNING uid',(uid,digest)).fetchone():
+            raise HTTPException(400,'Check your username and unused recovery key')
+        salt=secrets.token_hex(16)
+        hashed=salt+hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(salt),600000).hex()
+        run('UPDATE accounts SET password=? WHERE uid=?',(hashed,uid))
+        run('DELETE FROM sessions WHERE uid=?',(uid,))
+    return {'ok':True}

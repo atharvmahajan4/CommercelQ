@@ -1,8 +1,9 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CommerceIQ · Retail analytics</title><link rel="stylesheet" href="/ui/portal.css"></head>
-<body><aside><b class="brand"><i>◒</i> CommerceIQ</b><nav></nav><small id="account"></small><button id="login" hidden>Sign in / Register</button></aside>
-<main><header><span id="source">Loading workspace…</span><button id="switch" hidden>Sample</button><button id="theme">◐ Theme</button><button id="upload" hidden>Import Excel / CSV</button></header>
+<body class="welcome"><aside><b class="brand"><i>◒</i> CommerceIQ</b><nav></nav><small id="account"></small><button id="login" hidden>Sign in / Register</button></aside>
+<main><header><span id="source">Loading workspace…</span><button id="switch" hidden>Sample</button><button id="security" hidden>Recovery key</button><button id="versions" hidden>History</button><button id="theme">◐ Theme</button><button id="upload" hidden>Import Excel / CSV</button></header>
 <h1>Overview</h1>
-<div id="filters"><select id="range" aria-label="Period"><option>All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option>Custom</option></select><input id="from" type="date" aria-label="Start date"> – <input id="to" type="date" aria-label="End date"><select id="cat" aria-label="Category"></select><select id="region" aria-label="State"></select></div>
+<div id="filters" hidden><select id="range" aria-label="Period"><option>All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option>Custom</option></select><input id="from" type="date" aria-label="Start date"> – <input id="to" type="date" aria-label="End date"><select id="cat" aria-label="Category"></select><select id="region" aria-label="State"></select></div>
 <div id="content" aria-live="polite">Preparing analytics…</div><footer>CommerceIQ · INR · Net sales exclude returns and cancellations</footer></main>
 <dialog><form method="dialog"><button class="close">✕</button></form><div id="modal"></div><p id="error" role="alert"></p></dialog>
 <script src="/ui/portal.js"></script><script src="/recovery.js"></script></body></html>
+
