@@ -12,6 +12,7 @@ client=os.getenv('GOOGLE_CLIENT_ID','')
 local=os.getenv('LOCAL_TEST')=='1' and not url
 @contextmanager
 def db():
+    if not url and not local:raise HTTPException(503,'Private workspaces are not configured')
     if local:
         with closing(sqlite3.connect('test.db')) as c, c:
             yield lambda q,p=():c.execute(q,p)
@@ -22,7 +23,7 @@ def db():
 
 @app.on_event('startup')
 def setup():
-    if not url and not local: raise RuntimeError('DATABASE_URL required')
+    if not url and not local: return
     with db() as run:
         run('CREATE TABLE IF NOT EXISTS accounts(uid TEXT PRIMARY KEY, password TEXT, revision INTEGER DEFAULT 0, payload TEXT)')
         run('CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid TEXT REFERENCES accounts(uid), expiry BIGINT)')
@@ -39,7 +40,7 @@ async def guard(r,call):
     if r.method=='POST':
         if r.headers.get('x-commerce')!='1':return Response(status_code=403)
         if not r.headers.get('content-length','').isdigit() or int(r.headers['content-length'])>5000000:return Response(status_code=413)
-        key=(r.client.host,r.url.path)
+        key=(r.client.host,r.url.path if r.url.path in ('/sql','/login','/import') else 'other')
         now=time.time()
         limits[key]=[t for t in limits[key] if now-t<60]
         if len(limits[key])>=25:return JSONResponse({'detail':'Please wait a minute.'},429)
@@ -65,7 +66,7 @@ def user(r,required=True):
             if row:return row[0]
     if required:raise HTTPException(401,'Sign in again')
 @app.get('/me')
-def me(r:Request):return dict(uid=user(r,False),google=client)
+def me(r:Request):return dict(uid=user(r,False) if url or local else None,google=client,enabled=bool(url or local))
 @app.post('/logout')
 def logout(r:Request):
     with db() as run:run('DELETE FROM sessions WHERE token=?',(token(r),))
@@ -168,7 +169,14 @@ def query(records,sql):
         end=time.monotonic()+2
         c.set_progress_handler(lambda:int(time.monotonic()>end),1000)
         cur=c.execute(sql)
-        rows=cur.fetchmany(501)
+        rows=[]
+        size=0
+        for row in cur:
+            if any(isinstance(x,bytes) for x in row):raise ValueError('Binary values are not supported')
+            size+=sum(len(str(x)) for x in row)
+            if size>1000000:raise ValueError('Select fewer or smaller fields')
+            rows.append(row)
+            if len(rows)>500:break
         return dict(columns=[d[0] for d in cur.description],rows=rows[:500],more=len(rows)>500)
 @app.post('/sql')
 def sql(r:Request,data:dict):

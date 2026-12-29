@@ -37,7 +37,7 @@ function download(data,name){
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));a.download=name+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
 function upload(){
- if(!me.uid)return auth()
+ if(!me?.uid)return auth()
  if(demo)return load(false).then(upload)
  modal('<h2>Import CSV</h2><p>Replace one dataset in your private workspace. Up to 50,000 lines and 4 MB. Download a backup first.</p><select id="kind"><option>Sales</option><option>Inventory</option></select><button id="template">Blank template</button> <button id="backup">Backup current CSV</button><p>Sales use YYYY-MM-DD, Delivered / Pending / Cancelled and returned 0 or 1. Use net INR amounts. Returned, cancelled and pending lines need zero revenue and profit.</p><input type="file" id="file" accept=".csv"><button id="check" class="primary">Check file</button><div id="confirm"></div>')
  const k=()=>$('kind').selectedIndex
@@ -73,7 +73,7 @@ async function load(isSample){
 function day(s,n){let d=new Date(s+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)}
 $('range').onchange=()=>{let v=$('range').value;if(end&&v!='Custom'){$('from').value=+v?day(end,1-v):start;$('to').value=end}render()}
 for(const id of ['from','to','cat','region'])$(id).onchange=()=>{if(['from','to'].includes(id))$('range').value='Custom';render()}
-act('switch',()=>load(!demo));act('login',async()=>{if(!me.uid)return auth();await api('logout',{});location.reload()});act('upload',upload)
+act('switch',()=>load(!demo));act('login',async()=>{if(!me?.uid)return auth();await api('logout',{});location.reload()});act('upload',upload)
 document.body.classList.toggle('dark',localStorage.theme==='dark')
 $('theme').onclick=()=>localStorage.theme=document.body.classList.toggle('dark')?'dark':'light'
 one('nav').innerHTML=pages.map(p=>'<button>'+p+'</button>').join('')
@@ -103,14 +103,14 @@ function trend(a,lo,hi){
  let points=aggregate(a,r=>key(r[2])).sort((a,b)=>a[0].localeCompare(b[0]))
  if(new Date(hi)-new Date(lo)<86400000*3700){
   const m=new Map(points.map(r=>[r[0],r]))
-  for(let s=lo;s<=hi;s=day(s,1)){let k=key(s);if(!m.has(k))m.set(k,[k,0,0,0,0])}
+  for(let s=lo;s<=hi;s=day(s,1)){let k=key(s);if(!m.has(k))m.set(k,[k,0,0,0,0]);if(s===hi)break}
   points=[...m.values()].sort((a,b)=>a[0].localeCompare(b[0]))
  }
  const vals=points.map(r=>r[metric]),min=Math.min(0,...vals),max=Math.max(0,...vals),span=max-min||1
  const x=i=>points.length===1?329:65+530*i/(points.length-1),y=v=>225-200*(v-min)/span
  const coords=vals.map((v,i)=>[x(i),y(v)].join(',')).join(' ')
  const label=i=>points[i][0]+' · '+(metric<=2?money:fmt)(vals[i])
- $('chart').innerHTML=`<div class="tools"><b>Trading trend</b><select id="metric">${options(['Revenue','Profit','Orders','Units'])}</select><select id="grain">${options(['Auto','Daily','Weekly','Monthly'])}</select></div><small id="tip"></small><svg viewBox="0 0 640 268" role="img" aria-label="Trading trend">${[0,1,2,3,4].map(i=>`<path d="M65 ${25+i*50}H595" stroke="var(--line)"/><text x="0" y="${30+i*50}" fill="var(--muted)" font-size="13">${Intl.NumberFormat('en-IN',{notation:'compact'}).format(max-span*i/4)}</text>`).join('')}<polygon fill="var(--pop)" opacity=".1" points="${x(0)},${y(0)} ${coords} ${x(vals.length-1)},${y(0)}"/><polyline fill="none" stroke="var(--pop)" stroke-width="3" points="${coords}"/><circle id="dot" r="6" fill="var(--pop)"/>${points.map((r,i)=>i%Math.max(1,Math.ceil(points.length/5))?'':`<text x="${x(i)}" y="253" text-anchor="middle" font-size="13" fill="var(--muted)">${r[0]}</text>`).join('')}</svg><small>${type} · Hover or tap to inspect · Range ends at latest order by default</small>`
+ $('chart').innerHTML=`<div class="tools"><b>Trading trend</b><select id="metric">${options(['Revenue','Profit','Orders','Units'])}</select><select id="grain">${options(['Auto','Daily','Weekly','Monthly'])}</select></div><small id="tip"></small><svg viewBox="0 0 640 268" role="img" aria-label="Trading trend">${[0,1,2,3,4].map(i=>`<path d="M65 ${25+i*50}H595" stroke="var(--line)"/><text x="0" y="${30+i*50}" fill="var(--muted)" font-size="13">${Intl.NumberFormat('en-IN',{notation:'compact'}).format(max-(max-min)*i/4)}</text>`).join('')}<polygon fill="var(--pop)" opacity=".1" points="${x(0)},${y(0)} ${coords} ${x(vals.length-1)},${y(0)}"/><polyline fill="none" stroke="var(--pop)" stroke-width="3" points="${coords}"/><circle id="dot" r="6" fill="var(--pop)"/>${points.map((r,i)=>i%Math.max(1,Math.ceil(points.length/5))?'':`<text x="${x(i)}" y="253" text-anchor="middle" font-size="13" fill="var(--muted)">${r[0]}</text>`).join('')}</svg><small>${type} · Hover or tap to inspect · Range ends at latest order by default</small>`
  function inspect(i){$('tip').textContent=label(i);$('dot').setAttribute('cx',x(i));$('dot').setAttribute('cy',y(vals[i]))}
  inspect(vals.length-1)
  one('svg').onpointermove=one('svg').onpointerdown=e=>{let box=one('svg').getBoundingClientRect();inspect(Math.max(0,Math.min(vals.length-1,Math.round(((e.clientX-box.left)*640/box.width-65)/530*(vals.length-1)))))}
@@ -152,6 +152,7 @@ function render(){
  }
  if(!rows.length){c.innerHTML='<section><h2>Start with your sales</h2><p>Choose Import CSV to download a template or view the sample workspace.</p></section>';return}
  const lo=$('from').value,hi=$('to').value
+ if(!lo||!hi||hi<lo){c.textContent='Choose a valid date range.';return}
  const a=rows.filter(r=>r[2]>=lo&&r[2]<=hi&&(!$('cat').selectedIndex||r[5]===$('cat').value)&&(!$('region').selectedIndex||r[6]===$('region').value))
  const d=a.filter(r=>r[3]==='Delivered'),rev=sum(d,8),profit=sum(d,9),orders=count(d,0)
  if(!a.length||(!d.length&&page!==6)){c.innerHTML='<section>No matching delivered orders. <button id="clear">Reset filters</button></section>';$('clear').onclick=()=>load(demo);return}
@@ -167,5 +168,5 @@ function render(){
  if(!page)c.insertAdjacentHTML('beforeend',`<section><b>${safe(rank[0][0])}</b> leads with ${pct(rank[0][1],rev)} of revenue. ${rank.filter(r=>r[2]<0).length} categories have negative gross profit.</section>`)
  table(dim+' performance',[dim,...headers],rank)
 }
-api('me').then(info=>{me=info;return load(!me.uid)}).catch(()=>{$('content').textContent='Workspace unavailable. Refresh to retry.'})
+api('me').then(info=>{me=info;if(!info.enabled){$('login').hidden=true;$('upload').hidden=true}return load(!me.uid)}).catch(()=>{$('content').textContent='Workspace unavailable. Refresh to retry.'})
 
