@@ -60,3 +60,12 @@ with TestClient(app) as c:
     assert post('login',name=reset['name'],password=reset['password']).is_success
     assert c.get('/data').json()['revision']==1
     print('Recovery PASS')
+    def stream(payload):
+        return c.post('/import',headers={'X-Commerce':'1','Content-Type':'application/json'},content=iter(payload))
+    import json
+    raw=json.dumps(dict(kind='inventory',revision=1,csv='product,warehouse,stock,reorder\nTea,Delhi,3,7')).encode()
+    preview=stream([raw[:10],raw[10:]])
+    assert preview.status_code==200 and preview.json()['count']==1
+    assert stream([b'x'*1000000]*7).status_code==413
+    assert c.get('/data').json()['revision']==1
+    print('Streamed preview and size limits PASS')

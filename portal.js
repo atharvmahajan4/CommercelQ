@@ -13,9 +13,22 @@ function groups(a,key){
 }
 function aggregate(a,key){return groups(a,key).map(([k,g])=>[k,sum(g,8),sum(g,9),count(g,0),g.reduce((s,r)=>s+r[7]*(1-r[10]),0)])}
 async function api(path,data){
- const res=await fetch('/'+path,data?{method:'POST',headers:{'Content-Type':'application/json','X-Commerce':'1'},body:JSON.stringify(data)}:{})
- if(!res.ok)throw Error((await res.json().catch(()=>({}))).detail||'Request failed. Retry or check your file size.')
- return res.json()
+ const preview=path==='import'&&!data?.save
+ const opts=data?{method:'POST',headers:{'Content-Type':'application/json','X-Commerce':'1'},body:JSON.stringify(data)}:{}
+ for(let attempt=0;;attempt++){
+  let res
+  try{res=await fetch('/'+path,opts)}catch{
+   if(!preview||attempt)throw Error(data?.save?'Connection lost. Reload and check your data before saving again.':'Connection lost. Check your network and retry.')
+  }
+  if(preview&&!attempt&&(!res||[502,503,504].includes(res.status))){
+   await new Promise(resolve=>setTimeout(resolve,2500))
+   continue
+  }
+  if(res.ok)return res.json()
+  const detail=(await res.json().catch(()=>null))?.detail
+  const hint={401:'Sign in again to continue.',413:'Upload rejected for size. Use a smaller file under 4 MB.',429:'Wait a minute before trying again.',502:'Server unavailable. Retry shortly.',503:'Service busy. Retry shortly.',504:'Server timed out. Retry shortly.'}
+  throw Error(typeof detail==='string'?detail:'HTTP '+res.status+' · '+(data?.save&&res.status>=500?'Reload and check your data before saving again.':hint[res.status]||'Could not complete request. Please retry.'))
+ }
 }
 dialog.addEventListener?.('close',()=>{$('modal').replaceChildren()})
 function modal(html){$('error').textContent='';$('modal').innerHTML=html;if(!dialog.open)dialog.showModal()}
@@ -79,7 +92,10 @@ function upload(){
   if(file?.name.toLowerCase().endsWith('.xlsx')){
    data.excel=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Cannot read workbook'));reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(file)})
   }else data.csv=file?await file.text():$('paste').value
-  const result=await api('import',data)
+  const button=$('check'), label=button.textContent
+  button.textContent='Checking rows…'
+  let result
+  try{result=await api('import',data)}finally{button.textContent=label}
   if(seq!==version||!$('confirm'))return
   $('confirm').innerHTML=`<p>${result.count} incoming · ${result.removed} removed · <b>${result.total} after import</b></p><div class="wrap"><table>${[fields[k()].split(','),...result.preview].map(row=>'<tr>'+row.map(v=>'<td>'+safe(v)+'</td>').join('')+'</tr>').join('')}</table></div><button id="save" class="primary">Confirm ${mode} · ${kind}</button>`
   act('save',async()=>{if(seq!==version)return;await api('import',{...data,save:true});dialog.close();page=kind==='inventory'?4:0;await load(false)})

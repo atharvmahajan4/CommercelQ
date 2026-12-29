@@ -74,7 +74,9 @@ gate=threading.BoundedSemaphore(2)
 async def guard(r,call):
     if r.method=='POST':
         if r.headers.get('x-commerce')!='1':return Response(status_code=403)
-        if not r.headers.get('content-length','').isdigit() or int(r.headers['content-length'])>6500000:return Response(status_code=413)
+        length=r.headers.get('content-length')
+        if length is not None and (not length.isdigit() or int(length)>6500000):
+            return JSONResponse({'detail':'Upload too large. Use a file under 4 MB.'},413)
         key=(r.client.host,r.url.path if r.url.path in ('/sql','/login','/import') else 'other')
         now=time.time()
         limits[key]=[t for t in limits[key] if now-t<60]
@@ -136,8 +138,8 @@ def login(data:dict):
         run('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(key.encode()).hexdigest(),uid,int(time.time())+604800))
     res=JSONResponse({});res.set_cookie('session',key,604800,secure=not local,httponly=True,samesite='lax');return res
 
-def dataset(r):
-    uid=user(r)
+def dataset(r,uid=None):
+    uid=uid or user(r)
     with db() as run:
         rev,body=run('SELECT revision,payload FROM accounts WHERE uid=?',(uid,)).fetchone()
     return dict(revision=rev,records=json.loads(body) if body else [[],[]])
@@ -208,7 +210,7 @@ def restore(r:Request,data:dict):
 @app.post('/import')
 def upload(r:Request,data:dict):
     uid=user(r)
-    state=dataset(r)
+    state=dataset(r,uid)
     kind=data.get('kind')
     mode=data.get('mode','append')
     if kind not in ('sales','inventory') or mode not in ('append','merge','replace'):raise HTTPException(400,'Unknown import option')
@@ -338,3 +340,31 @@ def recover(data:dict):
         run('UPDATE accounts SET password=? WHERE uid=?',(hashed,uid))
         run('DELETE FROM sessions WHERE uid=?',(uid,))
     return {'ok':True}
+
+
+class LimitBody:
+    # Bound the actual stream, including requests without Content-Length.
+    def __init__(self,app):
+        self.app=app
+
+    async def __call__(self,scope,receive,send):
+        if scope['type']!='http' or scope['method']!='POST':
+            return await self.app(scope,receive,send)
+        body=bytearray()
+        while True:
+            msg=await receive()
+            if msg['type']=='http.disconnect':return
+            part=msg.get('body',b'')
+            if len(body)+len(part)>6500000:
+                return await JSONResponse({'detail':'Upload too large. Use a file under 4 MB.'},413)(scope,receive,send)
+            body.extend(part)
+            if not msg.get('more_body'):break
+        async def replay():
+            nonlocal body
+            if body is None:return await receive()
+            raw=bytes(body)
+            body=None
+            return {'type':'http.request','body':raw,'more_body':False}
+        await self.app(scope,replay,send)
+
+app.add_middleware(LimitBody)
