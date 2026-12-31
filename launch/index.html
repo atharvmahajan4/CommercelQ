@@ -1,21 +1,45 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open CommerceIQ</title>
-<style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:radial-gradient(ellipse at top right,#ffdfca,transparent 65%),#f5f4ef;color:#193931;font:17px/1.6 system-ui}main{max-width:440px;padding:32px}h1{letter-spacing:-1.5px;line-height:1.1}progress{accent-color:#25584a;width:100%}a{color:inherit}button{padding:12px;background:#214c43;color:white;border:0;border-radius:10px}</style>
-<main><b>◒ CommerceIQ</b><h1>Opening your workspace</h1><progress></progress><p role="status">Checking the server and database. After a break, startup can take about a minute.</p><button hidden onclick="location.reload()">Try again</button> <a href="https://commerceiq-atharv.onrender.com/">Open directly →</a></main>
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Open CommerceIQ</title>
+<style>
+body{margin:0;display:grid;place-items:center;min-height:100svh;background:#f6f5ee;color:#14483b;font:16px/1.55 system-ui}
+main{max-width:420px;padding:28px}h1{letter-spacing:-1px;line-height:1.15;margin:24px 0 14px}
+progress{accent-color:currentColor;width:100%;height:10px}a{color:inherit;font-weight:600}
+button{background:#14483b;border:none;border-radius:9px;color:white;padding:12px 18px;margin-right:15px;cursor:pointer;font:inherit}
+</style>
+<main><b>CommerceIQ</b><h1>Opening your workspace</h1>
+<progress aria-label="Connecting"></progress>
+<p role="status">Starting the server. After a break this can take about a minute.</p>
+<button hidden>Try again</button> <a href="https://commerceiq-atharv.onrender.com/">Open directly →</a></main>
 <script>
-const originURL=document.querySelector('a').href
-async function openShop(){
- const until=Date.now()+120000
- while(Date.now()<until){
-  const c=new AbortController(),timer=setTimeout(()=>c.abort(),15000)
-  try{
-   const r=await fetch(originURL+'ready',{cache:'no-store',credentials:'omit',signal:c.signal})
-   if(r.ok&&(await r.json()).ready===true){location.replace(originURL);return}
-  }catch{}finally{clearTimeout(timer)}
-  await new Promise(resolve=>setTimeout(resolve,3500))
- }
- document.querySelector('progress').hidden=true
- document.querySelector('p').textContent='The server has not responded yet. Please retry.'
- document.querySelector('button').hidden=false
+const link=document.querySelector('a'),msg=document.querySelector('p'),retry=document.querySelector('button'),bar=document.querySelector('progress')
+async function connect(){
+  retry.hidden=true
+  bar.hidden=false
+  msg.textContent='Connecting to CommerceIQ…'
+  const start=Date.now()
+  let delayed=false
+  while(Date.now()-start<120000){
+    const controller=new AbortController()
+    const timer=setTimeout(()=>controller.abort(),12000)
+    try{
+      const response=await fetch(link.href+'ready',{credentials:'omit',cache:'no-store',signal:controller.signal})
+      const data=await response.json()
+      if(response.ok && data.ready===true){
+        location.replace(link.href)
+        return
+      }
+      delayed=data.ready===false
+    }catch{}finally{clearTimeout(timer)}
+    const elapsed=Math.floor((Date.now()-start)/1000)
+    msg.textContent=(delayed?'Waiting for the database. ':'Waiting for the server. ')+elapsed+'s elapsed. This page will open automatically.'
+    await new Promise(resolve=>setTimeout(resolve,elapsed<30?2200:5000))
+  }
+  bar.hidden=true
+  msg.textContent=delayed?'The database is taking longer than expected. Please try again.':'Could not confirm startup. Retry or use the direct link below.'
+  retry.hidden=false
 }
-openShop()
-</script>
+retry.onclick=connect
+connect()
+</script></html>
