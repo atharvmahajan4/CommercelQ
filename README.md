@@ -1,4 +1,22 @@
-# CommerceIQ · E-commerce analytics
+# CommerceIQ
+
+**E-commerce business intelligence | Analytics · SQL · Data engineering**
+
+CommerceIQ turns sales and inventory datasets into a browsable analytics workspace for revenue, margins, returns and stock decisions.
+
+[Hosted application](https://commerceiq-launch.onrender.com/) · [Hosted architecture](#hosted-app) · [Local MySQL edition](#original-local-mysql-edition) · [Testing](#testing)
+
+## Engineering highlights
+
+- CSV/XLSX ingestion with preview, validation and dataset version history.
+- Interactive KPI, category, region, return and stock analysis.
+- Local K-means product segmentation using standardized revenue and margin features.
+- Read-only SQL explorer with bounded execution, pagination and isolated dataset copies.
+- Separate hosted PostgreSQL-backed workspace and local Docker/MySQL edition.
+
+**Stack:** Python · FastAPI · PostgreSQL · SQLite · MySQL · JavaScript · Docker
+
+**Review note:** Public sample analytics use synthetic data. Hosted login, real import persistence and database configuration are environment-dependent.
 
 [Open CommerceIQ](https://commerceiq-launch.onrender.com/) · Hosted on Render Free in Singapore. Opening after inactivity may take a minute.
 
@@ -24,7 +42,7 @@ With no DATABASE_URL the portal only offers public sample analytics. Set a priva
 
 ## Original local MySQL edition
 
-# CommerceIQ Live
+### CommerceIQ Live
 Existing CommerceIQ Pro UI + Python HTTP API + actual MySQL 8.4. Synthetic data is seeded on first startup. The dashboard loads database records and computes charts in the browser; the SQL workspace executes queries on MySQL. Offline preview remains available, clearly labeled. This is a local development setup, not a hardened public service.
 
 ## Windows setup
